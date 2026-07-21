@@ -1,5 +1,67 @@
-import pandas as pd
+"""Regenerate the shipped data (v2s.json / v2t.json) from source tables.
+
+Sources (all under ./tables/, all plain text, no pandas/xlsx needed):
+
+* variants.tsv          - hand-curated variant -> standard map, columns
+                          yitizi, zhengzi_t, zhengzi_s (multi-valued: '|').
+* STCharacters.txt      - OpenCC simplified -> traditional (base for v2t).
+* TSCharacters.txt      - OpenCC traditional -> simplified (base for v2s).
+
+Rule (unchanged from the original pipeline): the curated variants table takes
+precedence; wherever it owns a character, the OpenCC row for that character is
+dropped, and the variants mapping is used instead.
+
+    v2t = variants(yitizi -> zhengzi_t)  +  STCharacters[key not in variants]
+    v2s = variants(yitizi -> zhengzi_s)  +  TSCharacters[key not in variants]
+
+Output is UTF-8 JSON, one entry per line, so every consumer (the Python
+package, the npm package, the web demo) reads it with a plain JSON parser and
+git diffs stay readable.
+
+Run:  python data_update.py
+"""
 import json
+import os
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TABLES = os.path.join(HERE, 'tables')
+
+
+def load_opencc(name):
+    """Load an OpenCC lexicon: 'key<TAB>val1 val2 ...', skipping '#' comments."""
+    mapping = {}
+    with open(os.path.join(TABLES, name), encoding='utf-8') as f:
+        for line in f:
+            line = line.rstrip('\n')
+            if not line or line.startswith('#'):
+                continue
+            key, _, rest = line.partition('\t')
+            mapping[key] = rest.split(' ')
+    return mapping
+
+
+def load_variants():
+    """Load variants.tsv -> {yitizi: (zhengzi_t_list, zhengzi_s_list)}."""
+    variants = {}
+    with open(os.path.join(TABLES, 'variants.tsv'), encoding='utf-8') as f:
+        header = next(f).rstrip('\n').split('\t')
+        col = {name: i for i, name in enumerate(header)}
+        for line in f:
+            row = line.rstrip('\n').split('\t')
+            yitizi = row[col['yitizi']]
+            zhengzi_t = row[col['zhengzi_t']].split('|')
+            zhengzi_s = row[col['zhengzi_s']].split('|')
+            variants[yitizi] = (zhengzi_t, zhengzi_s)
+    return variants
+
+
+def merge(variants, opencc, side):
+    """variants overlay (side 0=traditional, 1=simplified) over the OpenCC base."""
+    merged = {yitizi: pair[side] for yitizi, pair in variants.items()}
+    for key, value in opencc.items():
+        if key not in variants:
+            merged[key] = value
+    return merged
 
 
 def dump_json(data, path):
@@ -11,86 +73,19 @@ def dump_json(data, path):
     with open(path, 'w', encoding='utf-8') as f:
         f.write('{\n' + body + '\n}\n')
 
+
 def main():
-    # load data
-    df_opencc_s2t = pd.read_excel('./tables/opencc_s2t.xlsx', header=None)
-    df_opencc_t2s = pd.read_excel('./tables/opencc_t2s.xlsx', header=None)
-    df_variants = pd.read_excel('./tables/variants.xlsx', sheet_name=0)
+    variants = load_variants()
+    st = load_opencc('STCharacters.txt')   # simplified -> traditional
+    ts = load_opencc('TSCharacters.txt')   # traditional -> simplified
 
-    variants = df_variants['yitizi'].tolist()
+    dict_v2t = merge(variants, st, side=0)
+    dict_v2s = merge(variants, ts, side=1)
 
-    df_opencc_s2t_filtered = df_opencc_s2t[~df_opencc_s2t[0].isin(variants)]
-    df_opencc_t2s_filtered = df_opencc_t2s[~df_opencc_t2s[0].isin(variants)]
+    dump_json(dict_v2t, os.path.join(HERE, 'v2t.json'))
+    dump_json(dict_v2s, os.path.join(HERE, 'v2s.json'))
+    print(f'wrote v2t.json ({len(dict_v2t)} entries), v2s.json ({len(dict_v2s)} entries)')
 
-    df_opencc_s2t_new = pd.DataFrame(columns=['char_before', 'char_after', 'source'])
-    columns = df_opencc_s2t_filtered.columns
-    for i in df_opencc_s2t_filtered.index:
-        yitizi = df_opencc_s2t_filtered.loc[i, 0]
-        t_list = df_opencc_s2t_filtered.loc[i, 1:].dropna().tolist()
-        t_str = '|'.join(t_list)
-        new_row = {'char_before': yitizi, 'char_after': t_str, 'source': 'opencc_s2t'}
-        df_opencc_s2t_new.loc[len(df_opencc_s2t_new)] = new_row
-
-    df_opencc_t2s_new = pd.DataFrame(columns=['char_before', 'char_after', 'source'])
-    columns = df_opencc_t2s_filtered.columns
-    for i in df_opencc_t2s_filtered.index:
-        yitizi = df_opencc_t2s_filtered.loc[i, 0]
-        s_list = df_opencc_t2s_filtered.loc[i, 1:].dropna().tolist()
-        s_str = '|'.join(s_list)
-        new_row = {'char_before': yitizi, 'char_after': s_str, 'source': 'opencc_t2s'}
-        df_opencc_t2s_new.loc[len(df_opencc_t2s_new)] = new_row
-
-    # generate v2t and v2s
-    df_variants_v2t = df_variants[['yitizi', 'zhengzi_t']]
-    df_variants_v2t = df_variants_v2t.copy()
-    df_variants_v2s = df_variants[['yitizi', 'zhengzi_s']]
-    df_variants_v2s = df_variants_v2s.copy()
-
-    df_variants_v2t_new = pd.DataFrame(columns=['char_before', 'char_after', 'source'])
-    for variant in df_variants_v2t['yitizi'].unique():
-        zhengzi_t_list = df_variants_v2t[df_variants_v2t['yitizi']==variant]['zhengzi_t'].tolist()
-        zhengzi_t_str = '|'.join(zhengzi_t_list)
-        new_row = {'char_before': variant, 'char_after': zhengzi_t_str, 'source': 'variants'}
-        df_variants_v2t_new.loc[len(df_variants_v2t_new)] = new_row
-
-    df_variants_v2s_new = pd.DataFrame(columns=['char_before', 'char_after', 'source'])
-    for variant in df_variants_v2s['yitizi'].unique():
-        zhengzi_s_list = df_variants_v2s[df_variants_v2s['yitizi']==variant]['zhengzi_s'].tolist()
-        zhengzi_s_str = '|'.join(zhengzi_s_list)
-        new_row = {'char_before': variant, 'char_after': zhengzi_s_str, 'source': 'variants'}
-        df_variants_v2s_new.loc[len(df_variants_v2s_new)] = new_row
-
-    df_variants_v2t_final = pd.concat([df_variants_v2t_new, df_opencc_s2t_new], ignore_index=True)
-    df_variants_v2s_final = pd.concat([df_variants_v2s_new, df_opencc_t2s_new], ignore_index=True)
-
-    df_variants_v2t_final.to_excel('./tables/variants_v2t.xlsx', index=False)
-    df_variants_v2s_final.to_excel('./tables/variants_v2s.xlsx', index=False)
-
-
-    # load dataframe
-    df_v2t = pd.read_excel('./tables/variants_v2t.xlsx', sheet_name=0)
-    df_v2s = pd.read_excel('./tables/variants_v2s.xlsx', sheet_name=0)
-
-    # convert dataframe to dict
-    dict_v2t = {}
-    for i in df_v2t.index:
-        source = df_v2t.loc[i, 'source']
-        char_before = df_v2t.loc[i, 'char_before']
-        char_after = df_v2t.loc[i, 'char_after']
-        char_after_list = char_after.split('|')
-        dict_v2t[char_before] = char_after_list
-
-    dict_v2s = {}
-    for i in df_v2s.index:
-        source = df_v2s.loc[i, 'source']
-        char_before = df_v2s.loc[i, 'char_before']
-        char_after = df_v2s.loc[i, 'char_after']
-        char_after_list = char_after.split('|')
-        dict_v2s[char_before] = char_after_list
-
-    # save dicts as json
-    dump_json(dict_v2t, "./data/v2t.json")
-    dump_json(dict_v2s, "./data/v2s.json")
 
 if __name__ == '__main__':
     main()
