@@ -87,22 +87,52 @@ function convertFile() {
     reader.readAsText(file, 'UTF-8');
 }
 
+let toastTimer = null;
+
+function showToast(message, type = 'success') {
+    let toast = document.getElementById('toast');
+    if (!toast) {
+        toast = document.createElement('div');
+        toast.id = 'toast';
+        toast.setAttribute('role', 'status');
+        toast.setAttribute('aria-live', 'polite');
+        document.body.appendChild(toast);
+    }
+    toast.textContent = message;
+    toast.className = 'toast show ' + type;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+        toast.className = 'toast ' + type;
+    }, 2000);
+}
+
 function convertText() {
     const converter = initializeConverter();
     const inputText = document.getElementById('inputText').value;
+    if (!inputText) {
+        showToast('Please enter some text first.', 'warning');
+        return;
+    }
     converter.loaded.then(() => {
         const converted = converter.convert(inputText);
         document.getElementById('outputText').value = converted;
+        showToast('Converted.');
+    }).catch(() => {
+        showToast('Conversion failed: could not load data.', 'error');
     });
 }
 
 function copyOutput() {
     const outputText = document.getElementById('outputText');
     if (!outputText.value) {
+        showToast('Nothing to copy. Convert some text first.', 'warning');
         return;
     }
-    navigator.clipboard.writeText(outputText.value).catch(() => {
+    navigator.clipboard.writeText(outputText.value).then(() => {
+        showToast('Copied to clipboard.');
+    }).catch(() => {
         outputText.select();
-        document.execCommand('copy');
+        const ok = document.execCommand('copy');
+        showToast(ok ? 'Copied to clipboard.' : 'Copy failed.', ok ? 'success' : 'error');
     });
 }

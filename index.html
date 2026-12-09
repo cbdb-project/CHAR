@@ -92,6 +92,35 @@
             width: auto;
             flex: 1;
         }
+
+        .toast {
+            position: fixed;
+            left: 50%;
+            bottom: 40px;
+            transform: translate(-50%, 20px);
+            padding: 10px 20px;
+            border-radius: 4px;
+            color: #fff;
+            background-color: #4caf50;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.3s, transform 0.3s;
+            z-index: 1000;
+        }
+
+        .toast.show {
+            opacity: 1;
+            transform: translate(-50%, 0);
+        }
+
+        .toast.warning {
+            background-color: #f0a030;
+        }
+
+        .toast.error {
+            background-color: #e05050;
+        }
     </style>
 </head>
 
